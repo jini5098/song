@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>손맛 샘플러</title>
 <meta name="description" content="손맛 샘플러 — 손가락으로 두드리는 드럼 패드. 드럼킷·멜로딕 패드, 녹음과 루프 재생, 템포 조절.">
 <link rel="canonical" href="https://jini5098.github.io/song/">
@@ -86,15 +86,26 @@
   input[type=range]::-webkit-slider-thumb{ -webkit-appearance:none; width:20px; height:20px; background:var(--accent); border:2px solid var(--line); border-radius:4px; cursor:pointer; box-shadow:var(--shadow); }
   input[type=range]::-moz-range-thumb{ width:20px; height:20px; background:var(--accent); border:2px solid var(--line); border-radius:4px; cursor:pointer; }
 
-  .kits{ display:flex; gap:6px; margin-top:8px; }
-  .kitbtn{ flex:1; border:2px solid var(--line); border-radius:7px; background:var(--panel2); color:var(--ink-dim); font-family:inherit; font-size:12px; font-weight:700; padding:7px; cursor:pointer; box-shadow:var(--shadow); }
+  .kits{ display:flex; gap:6px; margin-top:8px; align-items:center; }
+  .kitbtn{ flex:1; border:2px solid var(--line); border-radius:7px; background:var(--panel2); color:var(--ink-dim); font-family:inherit; font-size:12px; font-weight:700; padding:7px 6px; cursor:pointer; box-shadow:var(--shadow); display:inline-flex; align-items:center; justify-content:center; gap:5px; min-height:36px; }
   .kitbtn:active{ transform:translateY(2px); box-shadow:none; }
   .kitbtn.on{ background:var(--accent); color:var(--line); }
+  .kitbtn .kdot{ width:6px; height:6px; border-radius:50%; background:var(--play); display:none; }
+  .kitbtn.has .kdot{ display:inline-block; }
+  .kitbtn.on .kdot{ background:var(--line); }
+
+  .tools{ display:flex; gap:6px; margin-top:6px; }
+  .tbtn{ flex:1; border:2px solid var(--line); border-radius:7px; background:var(--panel2); color:var(--ink-dim); font-family:inherit; font-size:11.5px; font-weight:700; padding:6px 4px; cursor:pointer; box-shadow:var(--shadow); min-height:36px; display:inline-flex; align-items:center; justify-content:center; gap:4px; }
+  .tbtn:active{ transform:translateY(2px); box-shadow:none; }
+  .tbtn.on{ background:#4a5d66; color:var(--ink); }
+  .tbtn.wav{ background:#496146; color:var(--ink); }
 
   /* 스텝 표시줄 */
   .steps{ display:grid; grid-template-columns:repeat(16,1fr); gap:3px; }
-  .step{ height:7px; background:var(--panel2); border:1px solid var(--line); border-radius:2px; }
+  .step{ height:9px; background:var(--panel2); border:1px solid var(--line); border-radius:2px; position:relative; }
   .step.beat{ background:#443e3f; }
+  .step.has{ box-shadow:inset 0 -3px 0 var(--play); }
+  .step.other:not(.has){ box-shadow:inset 0 -3px 0 rgba(217,164,65,.45); }
   .step.cur{ background:var(--accent); }
 
   /* 패드 그리드 */
@@ -146,15 +157,20 @@
       </div>
     </div>
     <div class="kits">
-      <button class="kitbtn on" data-kit="0">드럼킷</button>
-      <button class="kitbtn" data-kit="1">멜로딕</button>
+      <button class="kitbtn on" data-kit="0">드럼킷<span class="kdot"></span></button>
+      <button class="kitbtn" data-kit="1">멜로딕<span class="kdot"></span></button>
+    </div>
+    <div class="tools">
+      <button class="tbtn" id="btnMetro" title="녹음/재생 중 메트로놈 클릭">🥁 클릭</button>
+      <button class="tbtn" id="btnPreset" title="샘플 비트 불러오기">✨ 샘플</button>
+      <button class="tbtn wav" id="btnWav" title="4마디 합주 루프를 WAV 파일로 저장">💾 WAV 저장</button>
     </div>
     <div class="steps" id="steps" style="margin-top:8px;"></div>
   </div>
 
   <div class="pads" id="pads"></div>
 
-  <footer>첫 터치에 소리가 깨어나요 · 여러 패드를 동시에 눌러보세요 · 녹음 누르고 두드리면 루프로 반복돼요</footer>
+  <footer id="footHint">드럼과 멜로딕이 함께 루프 재생돼요 · 자동 저장 · WAV로 바로 뽑을 수 있어요</footer>
 </div>
 
 <script>
@@ -162,170 +178,177 @@
   "use strict";
 
   /* ================= 오디오 엔진 ================= */
-  let AC = null, master = null, noiseBuf = null;
+  let AC = null, master = null, noiseBuf = null, liveEng = null;
+
+  function makeNoiseBuffer(ctx){
+    const len = Math.floor(ctx.sampleRate * 1.2);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for(let i=0;i<len;i++) d[i] = Math.random()*2-1;
+    return buf;
+  }
+
+  function createEngine(ctx, dst, nBuf){
+    function noiseSource(){
+      const s = ctx.createBufferSource();
+      s.buffer = nBuf;
+      return s;
+    }
+    function env(g, t, a, peak, d){
+      g.gain.cancelScheduledValues(t);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(peak, t + a);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + a + d);
+    }
+    function kick(t, g){
+      const o = ctx.createOscillator(), amp = ctx.createGain();
+      o.type="sine";
+      o.frequency.setValueAtTime(150, t);
+      o.frequency.exponentialRampToValueAtTime(50, t+0.11);
+      env(amp, t, 0.002, g, 0.42);
+      o.connect(amp); amp.connect(dst);
+      o.start(t); o.stop(t+0.5);
+    }
+    function tom(t, base, g){
+      const o = ctx.createOscillator(), amp = ctx.createGain();
+      o.type="sine";
+      o.frequency.setValueAtTime(base, t);
+      o.frequency.exponentialRampToValueAtTime(base*0.5, t+0.18);
+      env(amp, t, 0.002, g, 0.3);
+      o.connect(amp); amp.connect(dst);
+      o.start(t); o.stop(t+0.4);
+    }
+    function snare(t, g){
+      const n = noiseSource(), nf = ctx.createBiquadFilter(), ng = ctx.createGain();
+      nf.type="highpass"; nf.frequency.value=1500;
+      env(ng, t, 0.002, g*0.9, 0.18);
+      n.connect(nf); nf.connect(ng); ng.connect(dst);
+      n.start(t); n.stop(t+0.25);
+      const o = ctx.createOscillator(), og = ctx.createGain();
+      o.type="triangle"; o.frequency.setValueAtTime(190, t);
+      o.frequency.exponentialRampToValueAtTime(150, t+0.1);
+      env(og, t, 0.002, g*0.5, 0.12);
+      o.connect(og); og.connect(dst);
+      o.start(t); o.stop(t+0.2);
+    }
+    function hat(t, g, open){
+      const n = noiseSource(), f = ctx.createBiquadFilter(), amp = ctx.createGain();
+      f.type="highpass"; f.frequency.value=7000;
+      const dec = open ? 0.32 : 0.05;
+      env(amp, t, 0.001, g*0.6, dec);
+      n.connect(f); f.connect(amp); amp.connect(dst);
+      n.start(t); n.stop(t + dec + 0.1);
+    }
+    function clap(t, g){
+      const f = ctx.createBiquadFilter(); f.type="bandpass"; f.frequency.value=1200; f.Q.value=1.2;
+      const out = ctx.createGain(); out.connect(dst); f.connect(out);
+      const offs=[0,0.012,0.024,0.04];
+      offs.forEach((o,i)=>{
+        const n = noiseSource(), ng = ctx.createGain();
+        const peak = i===offs.length-1 ? g*0.8 : g*0.5;
+        env(ng, t+o, 0.001, peak, i===offs.length-1?0.14:0.03);
+        n.connect(ng); ng.connect(f);
+        n.start(t+o); n.stop(t+o+0.2);
+      });
+    }
+    function rim(t, g){
+      const o = ctx.createOscillator(), amp = ctx.createGain();
+      o.type="square"; o.frequency.value=440;
+      env(amp, t, 0.001, g*0.5, 0.03);
+      const f = ctx.createBiquadFilter(); f.type="highpass"; f.frequency.value=800;
+      o.connect(f); f.connect(amp); amp.connect(dst);
+      o.start(t); o.stop(t+0.06);
+    }
+    function cowbell(t, g){
+      const o1=ctx.createOscillator(), o2=ctx.createOscillator(), amp=ctx.createGain();
+      o1.type="square"; o2.type="square";
+      o1.frequency.value=560; o2.frequency.value=845;
+      const f=ctx.createBiquadFilter(); f.type="bandpass"; f.frequency.value=800; f.Q.value=1.5;
+      env(amp, t, 0.002, g*0.5, 0.24);
+      o1.connect(f); o2.connect(f); f.connect(amp); amp.connect(dst);
+      o1.start(t); o2.start(t); o1.stop(t+0.3); o2.stop(t+0.3);
+    }
+    function perc(t, g){
+      const o=ctx.createOscillator(), amp=ctx.createGain();
+      o.type="sine"; o.frequency.setValueAtTime(900,t);
+      o.frequency.exponentialRampToValueAtTime(400,t+0.08);
+      env(amp,t,0.001,g*0.6,0.1);
+      o.connect(amp); amp.connect(dst);
+      o.start(t); o.stop(t+0.2);
+    }
+    function bell(t, freq, g){
+      const parts=[1,2.0,3.01,4.2];
+      const gains=[1,0.5,0.32,0.18];
+      const out=ctx.createGain(); out.connect(dst);
+      env(out, t, 0.003, g*0.45, 0.9);
+      parts.forEach((p,i)=>{
+        const o=ctx.createOscillator(), og=ctx.createGain();
+        o.type="sine"; o.frequency.value=freq*p;
+        og.gain.value=gains[i];
+        o.connect(og); og.connect(out);
+        o.start(t); o.stop(t+1.0);
+      });
+    }
+    function synth(t, freq, g){
+      const o=ctx.createOscillator(), amp=ctx.createGain(), f=ctx.createBiquadFilter();
+      o.type="sawtooth"; o.frequency.value=freq;
+      f.type="lowpass"; f.frequency.setValueAtTime(freq*8, t);
+      f.frequency.exponentialRampToValueAtTime(freq*2, t+0.25);
+      f.Q.value=4;
+      env(amp, t, 0.004, g*0.4, 0.4);
+      o.connect(f); f.connect(amp); amp.connect(dst);
+      o.start(t); o.stop(t+0.7);
+    }
+    function click(t, accent){
+      const o=ctx.createOscillator(), amp=ctx.createGain();
+      o.type="triangle";
+      o.frequency.value = accent ? 1400 : 950;
+      env(amp, t, 0.001, accent ? 0.25 : 0.14, 0.035);
+      o.connect(amp); amp.connect(dst);
+      o.start(t); o.stop(t+0.05);
+    }
+    const sc=[261.63,293.66,329.63,392.0,440.0,523.25,587.33,659.25];
+    const playDrum = [
+      (t,g)=>kick(t,g), (t,g)=>snare(t,g), (t,g)=>clap(t,g), (t,g)=>hat(t,g,true),
+      (t,g)=>hat(t,g,false), (t,g)=>tom(t,110,g), (t,g)=>tom(t,165,g), (t,g)=>tom(t,220,g),
+      (t,g)=>rim(t,g), (t,g)=>cowbell(t,g), (t,g)=>perc(t,g), (t,g)=>hat(t,g*0.7,false),
+      (t,g)=>kick(t,g*1.1), (t,g)=>snare(t,g), (t,g)=>bell(t,880,g*0.8), (t,g)=>synth(t,220,g)
+    ];
+    const playMel = [];
+    for(let i=0;i<8;i++) playMel.push(((fr)=>(t,g)=>bell(t,fr,g))(sc[i]));
+    for(let i=0;i<8;i++) playMel.push(((fr)=>(t,g)=>synth(t,fr,g))(sc[i]));
+    return { kits: [playDrum, playMel], click };
+  }
 
   function ensureAudio(){
-    if(AC) { if(AC.state === "suspended") AC.resume(); return; }
+    if(AC) {
+      if(AC.state === "suspended") AC.resume();
+      if(master) master.gain.value = masterVol();
+      return;
+    }
     AC = new (window.AudioContext || window.webkitAudioContext)();
     master = AC.createGain();
-    master.gain.value = 0.8;
+    master.gain.value = masterVol();
     master.connect(AC.destination);
-    // 노이즈 버퍼 1회 생성
-    const len = AC.sampleRate * 1.2;
-    noiseBuf = AC.createBuffer(1, len, AC.sampleRate);
-    const d = noiseBuf.getChannelData(0);
-    for(let i=0;i<len;i++) d[i] = Math.random()*2-1;
+    noiseBuf = makeNoiseBuffer(AC);
+    liveEng = createEngine(AC, master, noiseBuf);
     if(AC.state === "suspended") AC.resume();
   }
 
-  function noiseSource(){
-    const s = AC.createBufferSource();
-    s.buffer = noiseBuf;
-    return s;
-  }
-  function env(g, t, a, peak, d){
-    g.gain.cancelScheduledValues(t);
-    g.gain.setValueAtTime(0.0001, t);
-    g.gain.exponentialRampToValueAtTime(peak, t + a);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + a + d);
-  }
-
-  /* ---- 개별 드럼 신스 ---- */
-  function kick(t, g){
-    const o = AC.createOscillator(), amp = AC.createGain();
-    o.type="sine";
-    o.frequency.setValueAtTime(150, t);
-    o.frequency.exponentialRampToValueAtTime(50, t+0.11);
-    env(amp, t, 0.002, g, 0.42);
-    o.connect(amp); amp.connect(master);
-    o.start(t); o.stop(t+0.5);
-  }
-  function tom(t, base, g){
-    const o = AC.createOscillator(), amp = AC.createGain();
-    o.type="sine";
-    o.frequency.setValueAtTime(base, t);
-    o.frequency.exponentialRampToValueAtTime(base*0.5, t+0.18);
-    env(amp, t, 0.002, g, 0.3);
-    o.connect(amp); amp.connect(master);
-    o.start(t); o.stop(t+0.4);
-  }
-  function snare(t, g){
-    // 노이즈
-    const n = noiseSource(), nf = AC.createBiquadFilter(), ng = AC.createGain();
-    nf.type="highpass"; nf.frequency.value=1500;
-    env(ng, t, 0.002, g*0.9, 0.18);
-    n.connect(nf); nf.connect(ng); ng.connect(master);
-    n.start(t); n.stop(t+0.25);
-    // 바디 톤
-    const o = AC.createOscillator(), og = AC.createGain();
-    o.type="triangle"; o.frequency.setValueAtTime(190, t);
-    o.frequency.exponentialRampToValueAtTime(150, t+0.1);
-    env(og, t, 0.002, g*0.5, 0.12);
-    o.connect(og); og.connect(master);
-    o.start(t); o.stop(t+0.2);
-  }
-  function hat(t, g, open){
-    const n = noiseSource(), f = AC.createBiquadFilter(), amp = AC.createGain();
-    f.type="highpass"; f.frequency.value=7000;
-    const dec = open ? 0.32 : 0.05;
-    env(amp, t, 0.001, g*0.6, dec);
-    n.connect(f); f.connect(amp); amp.connect(master);
-    n.start(t); n.stop(t + dec + 0.1);
-  }
-  function clap(t, g){
-    const f = AC.createBiquadFilter(); f.type="bandpass"; f.frequency.value=1200; f.Q.value=1.2;
-    const out = AC.createGain(); out.connect(master); f.connect(out);
-    const offs=[0,0.012,0.024,0.04];
-    offs.forEach((o,i)=>{
-      const n = noiseSource(), ng = AC.createGain();
-      const peak = i===offs.length-1 ? g*0.8 : g*0.5;
-      env(ng, t+o, 0.001, peak, i===offs.length-1?0.14:0.03);
-      n.connect(ng); ng.connect(f);
-      n.start(t+o); n.stop(t+o+0.2);
-    });
-  }
-  function rim(t, g){
-    const o = AC.createOscillator(), amp = AC.createGain();
-    o.type="square"; o.frequency.value=440;
-    env(amp, t, 0.001, g*0.5, 0.03);
-    const f = AC.createBiquadFilter(); f.type="highpass"; f.frequency.value=800;
-    o.connect(f); f.connect(amp); amp.connect(master);
-    o.start(t); o.stop(t+0.06);
-  }
-  function cowbell(t, g){
-    const o1=AC.createOscillator(), o2=AC.createOscillator(), amp=AC.createGain();
-    o1.type="square"; o2.type="square";
-    o1.frequency.value=560; o2.frequency.value=845;
-    const f=AC.createBiquadFilter(); f.type="bandpass"; f.frequency.value=800; f.Q.value=1.5;
-    env(amp, t, 0.002, g*0.5, 0.24);
-    o1.connect(f); o2.connect(f); f.connect(amp); amp.connect(master);
-    o1.start(t); o2.start(t); o1.stop(t+0.3); o2.stop(t+0.3);
-  }
-  function perc(t, g){
-    const o=AC.createOscillator(), amp=AC.createGain();
-    o.type="sine"; o.frequency.setValueAtTime(900,t);
-    o.frequency.exponentialRampToValueAtTime(400,t+0.08);
-    env(amp,t,0.001,g*0.6,0.1);
-    o.connect(amp); amp.connect(master);
-    o.start(t); o.stop(t+0.2);
-  }
-  // 멜로딕: 벨(여러 사인 조합) / 신스(saw+필터)
-  function bell(t, freq, g){
-    const parts=[1,2.0,3.01,4.2];
-    const gains=[1,0.5,0.32,0.18];
-    const out=AC.createGain(); out.connect(master);
-    env(out, t, 0.003, g*0.45, 0.9);
-    parts.forEach((p,i)=>{
-      const o=AC.createOscillator(), og=AC.createGain();
-      o.type="sine"; o.frequency.value=freq*p;
-      og.gain.value=gains[i];
-      o.connect(og); og.connect(out);
-      o.start(t); o.stop(t+1.0);
-    });
-  }
-  function synth(t, freq, g){
-    const o=AC.createOscillator(), amp=AC.createGain(), f=AC.createBiquadFilter();
-    o.type="sawtooth"; o.frequency.value=freq;
-    f.type="lowpass"; f.frequency.setValueAtTime(freq*8, t);
-    f.frequency.exponentialRampToValueAtTime(freq*2, t+0.25);
-    f.Q.value=4;
-    env(amp, t, 0.004, g*0.4, 0.4);
-    o.connect(f); f.connect(amp); amp.connect(master);
-    o.start(t); o.stop(t+0.7);
-  }
-
   /* ================= 킷 정의 ================= */
-  // color: 플랫 솔리드(뮤트 레트로), play(t,gain)
   const KITS = [
     { name:"드럼킷", pads:[
-      {lbl:"킥",      c:"#c15a4a", f:(t,g)=>kick(t,g)},
-      {lbl:"스네어",  c:"#d9a441", f:(t,g)=>snare(t,g)},
-      {lbl:"클랩",    c:"#cf7b4e", f:(t,g)=>clap(t,g)},
-      {lbl:"오픈햇",  c:"#7fae9b", f:(t,g)=>hat(t,g,true)},
-
-      {lbl:"클로즈햇",c:"#6f9a68", f:(t,g)=>hat(t,g,false)},
-      {lbl:"톰 로우", c:"#8c6e8f", f:(t,g)=>tom(t,110,g)},
-      {lbl:"톰 미드", c:"#a07a8f", f:(t,g)=>tom(t,165,g)},
-      {lbl:"톰 하이", c:"#b58aa0", f:(t,g)=>tom(t,220,g)},
-
-      {lbl:"림샷",    c:"#88a2b8", f:(t,g)=>rim(t,g)},
-      {lbl:"카우벨",  c:"#d6b24a", f:(t,g)=>cowbell(t,g)},
-      {lbl:"퍼크",    c:"#bf6b57", f:(t,g)=>perc(t,g)},
-      {lbl:"샤커",    c:"#9fae6a", f:(t,g)=>hat(t,g*0.7,false)},
-
-      {lbl:"서브킥",  c:"#a24c3e", f:(t,g)=>kick(t,g*1.1)},
-      {lbl:"스네어2", c:"#c9994a", f:(t,g)=>{snare(t,g); }},
-      {lbl:"벨",      c:"#6d97a8", f:(t,g)=>bell(t,880,g*0.8)},
-      {lbl:"신스",    c:"#7e8bb0", f:(t,g)=>synth(t,220,g)},
+      {lbl:"킥",      c:"#c15a4a"}, {lbl:"스네어",  c:"#d9a441"}, {lbl:"클랩",    c:"#cf7b4e"}, {lbl:"오픈햇",  c:"#7fae9b"},
+      {lbl:"클로즈햇",c:"#6f9a68"}, {lbl:"톰 로우", c:"#8c6e8f"}, {lbl:"톰 미드", c:"#a07a8f"}, {lbl:"톰 하이", c:"#b58aa0"},
+      {lbl:"림샷",    c:"#88a2b8"}, {lbl:"카우벨",  c:"#d6b24a"}, {lbl:"퍼크",    c:"#bf6b57"}, {lbl:"샤커",    c:"#9fae6a"},
+      {lbl:"서브킥",  c:"#a24c3e"}, {lbl:"스네어2", c:"#c9994a"}, {lbl:"벨",      c:"#6d97a8"}, {lbl:"신스",    c:"#7e8bb0"}
     ]},
     { name:"멜로딕", pads:(function(){
-        // C 메이저 펜타토닉 느낌 음계 벨/신스 혼합
-        const sc=[261.63,293.66,329.63,392.0,440.0,523.25,587.33,659.25];
         const cols=["#c15a4a","#cf7b4e","#d9a441","#9fae6a","#6f9a68","#7fae9b","#6d97a8","#7e8bb0"];
         const names=["도","레","미","솔","라","도↑","레↑","미↑"];
         const out=[];
-        for(let i=0;i<8;i++) out.push({lbl:"벨 "+names[i], c:cols[i], f:((fr)=>(t,g)=>bell(t,fr,g))(sc[i])});
-        for(let i=0;i<8;i++) out.push({lbl:"신스 "+names[i], c:cols[i], f:((fr)=>(t,g)=>synth(t,fr,g))(sc[i])});
+        for(let i=0;i<8;i++) out.push({lbl:"벨 "+names[i], c:cols[i]});
+        for(let i=0;i<8;i++) out.push({lbl:"신스 "+names[i], c:cols[i]});
         return out;
       })()
     }
@@ -368,8 +391,8 @@
 
   function hitPad(idx, record){
     ensureAudio();
-    const g = 0.9; // 개별 신스 내부에서 상대 조절, 마스터로 전체
-    try{ KITS[curKit].pads[idx].f(AC.currentTime+0.001, g); }catch(e){ /* noop */ }
+    const g = 0.9;
+    try{ liveEng.kits[curKit][idx](AC.currentTime+0.001, g); }catch(e){ /* noop */ }
     flash(padNodes[idx]);
     if(record && recording) recordHit(idx);
   }
@@ -384,7 +407,6 @@
 
   // 터치 폴백(일부 환경에서 멀티터치 신뢰성)
   padsEl.addEventListener("touchstart", (e)=>{
-    // pointer 이벤트가 동작하면 중복 방지
     if(window.PointerEvent) return;
     e.preventDefault();
     for(const touch of e.changedTouches){
@@ -394,27 +416,91 @@
     }
   }, {passive:false});
 
-  /* ================= 시퀀서 / 루프 ================= */
-  let recording=false, playing=false;
-  // pattern[step] = Set of padIdx  (킷별로 분리)
+  /* ================= 시퀀서 / 루프 / 저장 ================= */
+  const STORE_KEY = "song_pad_v2";
+  let recording=false, playing=false, metro=false;
   let pattern = KITS.map(()=> Array.from({length:STEPS},()=>new Set()));
   let bpm = 120;
   let currentStep = 0;
   let nextStepTime = 0;
   let schedTimer = null;
   let loopStartTime = 0;
+  let presetIdx = 0;
+
+  const PRESETS = [
+    {
+      name: "로파이 붐뱁",
+      bpm: 92,
+      drum: [[0,4],[4],[],[4],[1,4],[],[0,4],[4],[0,4],[0,4],[],[4],[1,4],[],[2,4],[4]],
+      mel:  [[0],[],[2],[],[4,8],[],[5],[],[3],[],[2],[],[1,10],[],[4],[]]
+    },
+    {
+      name: "펑키 신스",
+      bpm: 122,
+      drum: [[0,4],[],[4],[10],[1,4],[],[0,4],[4],[0,4],[],[3],[0],[1,4],[],[4],[1,11]],
+      mel:  [[8],[],[10],[],[12],[10],[8],[],[11],[],[12],[],[13],[12],[10],[]]
+    }
+  ];
+
+  function refreshIndicators(){
+    for(let i=0;i<STEPS;i++){
+      const hasCur = pattern[curKit][i].size > 0;
+      const hasOther = pattern[1 - curKit][i].size > 0;
+      stepNodes[i].classList.toggle("has", hasCur);
+      stepNodes[i].classList.toggle("other", hasOther);
+    }
+    document.querySelectorAll(".kitbtn").forEach(b=>{
+      const k = parseInt(b.dataset.kit, 10);
+      const any = pattern[k].some(s => s.size > 0);
+      b.classList.toggle("has", any);
+    });
+  }
+
+  function saveState(){
+    try{
+      const data = {
+        bpm,
+        vol: parseInt(document.getElementById("vol").value, 10),
+        curKit,
+        pattern: pattern.map(k => k.map(s => Array.from(s)))
+      };
+      localStorage.setItem(STORE_KEY, JSON.stringify(data));
+    }catch(e){}
+    refreshIndicators();
+  }
+
+  function loadState(){
+    try{
+      const raw = localStorage.getItem(STORE_KEY);
+      if(!raw) return false;
+      const d = JSON.parse(raw);
+      if(typeof d.bpm === "number"){ bpm = Math.max(60, Math.min(180, d.bpm)); bpmInput.value = bpm; bpmVal.textContent = bpm; }
+      if(typeof d.vol === "number"){ volInput.value = Math.max(0, Math.min(100, d.vol)); volVal.textContent = volInput.value; }
+      if(Array.isArray(d.pattern) && d.pattern.length === 2){
+        pattern = d.pattern.map(k => Array.from({length:STEPS}, (_,i)=> new Set(Array.isArray(k[i]) ? k[i] : [])));
+      }
+      if(d.curKit === 0 || d.curKit === 1){
+        curKit = d.curKit;
+        document.querySelectorAll(".kitbtn").forEach(x=>x.classList.toggle("on", parseInt(x.dataset.kit,10)===curKit));
+        document.getElementById("kitLabel").textContent = KITS[curKit].name;
+        buildPads();
+      }
+      refreshIndicators();
+      return true;
+    }catch(e){ return false; }
+  }
 
   function stepDur(){ return (60/bpm)/4; } // 16분음표
 
   function recordHit(idx){
-    // 현재 시간 기준 가장 가까운 스텝에 양자화
-    if(!playing){ // 녹음만 눌렀고 재생 안했으면 재생도 시작
+    if(!playing){
       startPlay();
     }
     const elapsed = AC.currentTime - loopStartTime;
     let st = Math.round(elapsed / stepDur()) % STEPS;
     if(st<0) st+=STEPS;
     pattern[curKit][st].add(idx);
+    saveState();
   }
 
   const LOOKAHEAD = 0.1;   // 초
@@ -425,20 +511,25 @@
       scheduleStep(currentStep, nextStepTime);
       nextStepTime += stepDur();
       currentStep = (currentStep+1)%STEPS;
-      if(currentStep===0) loopStartTime = nextStepTime; // 새 루프 시작 기준 갱신
+      if(currentStep===0) loopStartTime = nextStepTime;
     }
   }
   function scheduleStep(step, time){
-    const set = pattern[curKit][step];
-    set.forEach(idx=>{
-      try{ KITS[curKit].pads[idx].f(time, 0.9); }catch(e){}
-    });
-    // 시각 표시(대략적 타이밍)
+    // 드럼킷 + 멜로딕 동시 합주 재생
+    for(let k=0;k<KITS.length;k++){
+      pattern[k][step].forEach(idx=>{
+        try{ liveEng.kits[k][idx](time, 0.9); }catch(e){}
+      });
+    }
+    if(metro && step % 4 === 0){
+      try{ liveEng.click(time, step === 0); }catch(e){}
+    }
+    const curSet = pattern[curKit][step];
     const delay = Math.max(0,(time - AC.currentTime))*1000;
     setTimeout(()=>{
       stepNodes.forEach(n=>n.classList.remove("cur"));
       stepNodes[step].classList.add("cur");
-      set.forEach(idx=>{
+      curSet.forEach(idx=>{
         const el=padNodes[idx];
         if(el){ el.classList.add("seqflash"); setTimeout(()=>el.classList.remove("seqflash"),90); }
       });
@@ -462,10 +553,67 @@
     document.getElementById("btnPlay").classList.remove("on");
   }
 
+  /* ---- 16-bit 스테레오 WAV 오프라인 내보내기 ---- */
+  function encodeWav(buffer){
+    const ch = buffer.numberOfChannels, sr = buffer.sampleRate, len = buffer.length;
+    const bytes = len * ch * 2;
+    const ab = new ArrayBuffer(44 + bytes);
+    const dv = new DataView(ab);
+    const ws = (o, s)=>{ for(let i=0;i<s.length;i++) dv.setUint8(o+i, s.charCodeAt(i)); };
+    ws(0,"RIFF"); dv.setUint32(4, 36+bytes, true); ws(8,"WAVE");
+    ws(12,"fmt "); dv.setUint32(16, 16, true); dv.setUint16(20, 1, true);
+    dv.setUint16(22, ch, true); dv.setUint32(24, sr, true);
+    dv.setUint32(28, sr*ch*2, true); dv.setUint16(32, ch*2, true);
+    dv.setUint16(34, 16, true); ws(36,"data"); dv.setUint32(40, bytes, true);
+    const chs = [];
+    for(let c=0;c<ch;c++) chs.push(buffer.getChannelData(c));
+    let off = 44;
+    for(let i=0;i<len;i++){
+      for(let c=0;c<ch;c++){
+        let v = Math.max(-1, Math.min(1, chs[c][i]));
+        dv.setInt16(off, v < 0 ? v * 0x8000 : v * 0x7FFF, true);
+        off += 2;
+      }
+    }
+    return new Blob([ab], {type:"audio/wav"});
+  }
+
+  async function renderLoopWav(bars=4){
+    const sr = 44100;
+    const sDur = stepDur();
+    const totalSteps = STEPS * bars;
+    const totalSec = totalSteps * sDur + 1.2;
+    const offCtx = new (window.OfflineAudioContext || window.webkitOfflineAudioContext)(2, Math.ceil(totalSec * sr), sr);
+    const offMaster = offCtx.createGain();
+    offMaster.gain.value = masterVol();
+    offMaster.connect(offCtx.destination);
+    const offNoise = makeNoiseBuffer(offCtx);
+    const offEng = createEngine(offCtx, offMaster, offNoise);
+    for(let s=0; s<totalSteps; s++){
+      const t = 0.02 + s * sDur;
+      const st = s % STEPS;
+      for(let k=0;k<KITS.length;k++){
+        pattern[k][st].forEach(idx=>{
+          try{ offEng.kits[k][idx](t, 0.9); }catch(e){}
+        });
+      }
+    }
+    const rendered = await offCtx.startRendering();
+    return { blob: encodeWav(rendered), buffer: rendered };
+  }
+
   /* ---- 버튼 핸들러 ---- */
   const btnRec=document.getElementById("btnRec");
   const btnPlay=document.getElementById("btnPlay");
   const btnClear=document.getElementById("btnClear");
+  const btnMetro=document.getElementById("btnMetro");
+  const btnPreset=document.getElementById("btnPreset");
+  const btnWav=document.getElementById("btnWav");
+  const footHint=document.getElementById("footHint");
+
+  function setHint(txt){
+    footHint.textContent = txt;
+  }
 
   btnRec.addEventListener("click", ()=>{
     ensureAudio();
@@ -479,16 +627,59 @@
   });
   btnClear.addEventListener("click", ()=>{
     pattern[curKit] = Array.from({length:STEPS},()=>new Set());
-    // 전체 비우려면? 현재 킷만 비움. 길게가 아니라 단순화: 현재 킷 클리어.
+    saveState();
+    setHint(KITS[curKit].name + " 패턴을 비웠어요");
+  });
+  btnMetro.addEventListener("click", ()=>{
+    ensureAudio();
+    metro = !metro;
+    btnMetro.classList.toggle("on", metro);
+    setHint(metro ? "메트로놈 클릭 켜짐" : "메트로놈 클릭 꺼짐");
+  });
+  btnPreset.addEventListener("click", ()=>{
+    const pr = PRESETS[presetIdx % PRESETS.length];
+    presetIdx++;
+    bpm = pr.bpm; bpmInput.value = bpm; bpmVal.textContent = bpm;
+    pattern[0] = Array.from({length:STEPS}, (_,i)=> new Set(pr.drum[i]||[]));
+    pattern[1] = Array.from({length:STEPS}, (_,i)=> new Set(pr.mel[i]||[]));
+    saveState();
+    setHint("샘플 비트 「" + pr.name + "」 불러왔어요 (" + bpm + " BPM) — ▶ 재생해 보세요!");
+  });
+  btnWav.addEventListener("click", async ()=>{
+    const hasAny = pattern.some(k => k.some(s => s.size > 0));
+    if(!hasAny){
+      setHint("녹음된 비트가 없어요. 패드를 찍거나 ✨ 샘플을 먼저 불러오세요!");
+      return;
+    }
+    btnWav.disabled = true;
+    btnWav.textContent = "⏳ 렌더링…";
+    try{
+      const { blob } = await renderLoopWav(4);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "sonmat-loop-" + bpm + "bpm.wav";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(()=>URL.revokeObjectURL(url), 5000);
+      setHint("WAV 파일 저장 완료! (" + Math.round(blob.size/1024) + " KB)");
+    }catch(e){
+      setHint("WAV 저장 중 오류가 났어요");
+    }finally{
+      btnWav.disabled = false;
+      btnWav.textContent = "💾 WAV 저장";
+    }
   });
 
   /* ---- 슬라이더 ---- */
   const bpmInput=document.getElementById("bpm"), bpmVal=document.getElementById("bpmVal");
-  bpmInput.addEventListener("input", ()=>{ bpm=parseInt(bpmInput.value,10); bpmVal.textContent=bpm; });
+  bpmInput.addEventListener("input", ()=>{ bpm=parseInt(bpmInput.value,10); bpmVal.textContent=bpm; saveState(); });
   const volInput=document.getElementById("vol"), volVal=document.getElementById("volVal");
   volInput.addEventListener("input", ()=>{
     volVal.textContent=volInput.value;
     if(master) master.gain.value = masterVol();
+    saveState();
   });
 
   /* ---- 킷 전환 ---- */
@@ -499,8 +690,26 @@
       curKit=parseInt(b.dataset.kit,10);
       document.getElementById("kitLabel").textContent=KITS[curKit].name;
       buildPads();
+      saveState();
     });
   });
+
+  loadState();
+
+  window.__songDebug = {
+    getState: ()=>({
+      curKit, bpm, playing, recording, metro,
+      counts: pattern.map(k => k.reduce((a,s)=>a+s.size,0))
+    }),
+    renderWavCheck: async ()=>{
+      const { blob, buffer } = await renderLoopWav(1);
+      let peak = 0;
+      const d = buffer.getChannelData(0);
+      for(let i=0;i<d.length;i++) if(Math.abs(d[i]) > peak) peak = Math.abs(d[i]);
+      const hdr = new TextDecoder().decode(await blob.slice(0,12).arrayBuffer());
+      return { size: blob.size, peak: Number(peak.toFixed(4)), hdr };
+    }
+  };
 
   // 첫 상호작용에서 오디오 깨우기(모바일 자동재생 정책)
   const wake=()=>{ ensureAudio(); };
